@@ -3210,6 +3210,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             TranslateMessage(&msg);
             DispatchMessage(&msg);
         }
+        CloseNamedPipes();
+
         FreezeWindowPos(MainWindow);
         FreezeDWORD(IoListHeight);
 

@@ -1874,3 +1874,225 @@ void IoListProc(NMHDR *h)
         }
     }
 }
+
+//-----------------------------------------------------------------------------
+// Virtual Labs Named Pipes IPC bridge (100% parity with NURE LDmicro 5.4.1.1)
+// Exchanges "%s=%d;" I/O state over \\.\pipe\myNamedPipe3 (write) and
+// \\.\pipe\myNamedPipe4 (read) with Conveyor_Simulator.exe during simulation.
+//-----------------------------------------------------------------------------
+namespace {
+const char *PIPE_OUT_NAME = "\\\\.\\pipe\\myNamedPipe3";
+const char *PIPE_IN_NAME = "\\\\.\\pipe\\myNamedPipe4";
+const size_t PIPE_BUFFER_SIZE = 300;
+const DWORD  PIPE_WATCHDOG_RESET_BYTES = 1500;
+
+HANDLE        g_hPipeOut = INVALID_HANDLE_VALUE;
+HANDLE        g_hPipeIn = INVALID_HANDLE_VALUE;
+HANDLE        g_hPipeThread = nullptr;
+HANDLE        g_hStopEvent = nullptr;
+volatile LONG g_pipeConnected = 0;
+volatile LONG g_pipeBytesSent = 0;
+int           g_pipeSkipCounter = 10;
+
+void ResetPipeHandles()
+{
+    InterlockedExchange(&g_pipeConnected, 0);
+    InterlockedExchange(&g_pipeBytesSent, 0);
+    if(g_hStopEvent) {
+        SetEvent(g_hStopEvent);
+    }
+    if(g_hPipeThread) {
+        WaitForSingleObject(g_hPipeThread, 200);
+        CloseHandle(g_hPipeThread);
+        g_hPipeThread = nullptr;
+    }
+    if(g_hPipeOut != INVALID_HANDLE_VALUE && g_hPipeOut != nullptr) {
+        CloseHandle(g_hPipeOut);
+        g_hPipeOut = INVALID_HANDLE_VALUE;
+    }
+    if(g_hPipeIn != INVALID_HANDLE_VALUE && g_hPipeIn != nullptr) {
+        CloseHandle(g_hPipeIn);
+        g_hPipeIn = INVALID_HANDLE_VALUE;
+    }
+}
+
+void ProcessPipeToken(const char *tok)
+{
+    if(!tok || !tok[0])
+        return;
+
+    if(tok[0] == '~') {
+        InterlockedExchange(&g_pipeBytesSent, 0);
+        return;
+    }
+
+    if(tok[0] != 'X' && tok[0] != 'A')
+        return;
+
+    const char *eq = strchr(tok, '=');
+    if(!eq || eq == tok)
+        return;
+
+    size_t nameLen = (size_t)(eq - tok);
+    if(nameLen >= MAX_NAME_LEN)
+        nameLen = MAX_NAME_LEN - 1;
+
+    char name[MAX_NAME_LEN];
+    memcpy(name, tok, nameLen);
+    name[nameLen] = '\0';
+
+    const char *valStr = eq + 1;
+    if(tok[0] == 'X') {
+        SetSimulationBit(name, strcmp(valStr, "0") != 0);
+    } else {
+        int32_t val = atoi(valStr);
+        SetSimulationVariable(name, val);
+        SetAdcShadow(name, val);
+    }
+}
+
+DWORD WINAPI ReadFromPipeThread(LPVOID /*lpParam*/)
+{
+    char       readBuf[PIPE_BUFFER_SIZE];
+    OVERLAPPED ov;
+    HANDLE     hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+
+    while(InterlockedCompareExchange(&g_pipeConnected, 0, 0) != 0) {
+        HANDLE hIn = g_hPipeIn;
+        if(hIn == INVALID_HANDLE_VALUE || hIn == nullptr)
+            break;
+
+        memset(readBuf, 0, sizeof(readBuf));
+        memset(&ov, 0, sizeof(ov));
+        ov.hEvent = hEvent;
+        if(hEvent)
+            ResetEvent(hEvent);
+
+        DWORD dwRead = 0;
+        BOOL  ok = ReadFile(hIn, readBuf, (DWORD)(sizeof(readBuf) - 1), &dwRead, hEvent ? &ov : nullptr);
+        if(!ok) {
+            DWORD err = GetLastError();
+            if(err == ERROR_IO_PENDING && hEvent) {
+                if(g_hStopEvent) {
+                    HANDLE waits[2] = { hEvent, g_hStopEvent };
+                    DWORD  w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                    if(w == WAIT_OBJECT_0 + 1) {
+                        CancelIo(hIn);
+                        break;
+                    }
+                }
+                ok = GetOverlappedResult(hIn, &ov, &dwRead, TRUE);
+                if(!ok)
+                    err = GetLastError();
+            }
+            if(!ok) {
+                if(err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED || err == ERROR_OPERATION_ABORTED) {
+                    InterlockedExchange(&g_pipeConnected, 0);
+                    break;
+                }
+                continue;
+            }
+        }
+        if(dwRead == 0) {
+            InterlockedExchange(&g_pipeConnected, 0);
+            break;
+        }
+        readBuf[(dwRead < sizeof(readBuf)) ? dwRead : (sizeof(readBuf) - 1)] = '\0';
+
+        char *p = readBuf;
+        while(p && *p) {
+            char *sep = strchr(p, ';');
+            if(sep)
+                *sep = '\0';
+            ProcessPipeToken(p);
+            p = sep ? (sep + 1) : nullptr;
+        }
+    }
+
+    if(hEvent)
+        CloseHandle(hEvent);
+    return 0;
+}
+
+void WriteToNamedPipe(const char *str)
+{
+    if(!str || !str[0])
+        return;
+
+    if(InterlockedCompareExchange(&g_pipeConnected, 0, 0) == 0) {
+        g_hPipeOut = CreateFileA(PIPE_OUT_NAME, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        g_hPipeIn = CreateFileA(PIPE_IN_NAME, GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if(g_hPipeOut == nullptr || g_hPipeOut == INVALID_HANDLE_VALUE || g_hPipeIn == nullptr || g_hPipeIn == INVALID_HANDLE_VALUE) {
+            dbp("Could not open the pipe  - (error %d)\n", GetLastError());
+            ResetPipeHandles();
+            return;
+        }
+        if(!g_hStopEvent) {
+            g_hStopEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+        } else {
+            ResetEvent(g_hStopEvent);
+        }
+        InterlockedExchange(&g_pipeBytesSent, 0);
+        InterlockedExchange(&g_pipeConnected, 1);
+        g_hPipeThread = CreateThread(nullptr, 0, ReadFromPipeThread, nullptr, 0, nullptr);
+    }
+
+    DWORD len = (DWORD)strlen(str);
+    LONG  total = InterlockedExchangeAdd(&g_pipeBytesSent, (LONG)len) + (LONG)len;
+
+    if((DWORD)total < PIPE_BUFFER_SIZE) {
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof(ov));
+        ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+        DWORD dwWritten = 0;
+        BOOL  ok = WriteFile(g_hPipeOut, str, len, &dwWritten, ov.hEvent ? &ov : nullptr);
+        if(!ok && GetLastError() == ERROR_IO_PENDING && ov.hEvent) {
+            ok = GetOverlappedResult(g_hPipeOut, &ov, &dwWritten, TRUE);
+        }
+        if(ov.hEvent)
+            CloseHandle(ov.hEvent);
+        if(!ok) {
+            ResetPipeHandles();
+        }
+    } else if((DWORD)total >= PIPE_WATCHDOG_RESET_BYTES) {
+        ResetPipeHandles();
+    }
+}
+} // namespace
+
+void CloseNamedPipes()
+{
+    InterlockedExchange(&g_pipeConnected, 0);
+    if(g_hStopEvent) {
+        SetEvent(g_hStopEvent);
+    }
+    if(g_hPipeThread) {
+        WaitForSingleObject(g_hPipeThread, 500);
+        CloseHandle(g_hPipeThread);
+        g_hPipeThread = nullptr;
+    }
+    ResetPipeHandles();
+    if(g_hStopEvent) {
+        CloseHandle(g_hStopEvent);
+        g_hStopEvent = nullptr;
+    }
+}
+
+void SyncNamedPipes()
+{
+    if(g_pipeSkipCounter > 0) {
+        g_pipeSkipCounter--;
+        return;
+    }
+    g_pipeSkipCounter = 10;
+
+    char msg[MAX_NAME_LEN + 16];
+    for(int i = 0; i < Prog.io.count; i++) {
+        const char *name = Prog.io.assignment[i].name;
+        if(name[0] == 'X' || name[0] == 'Y') {
+            int val = GetSimulationBit(name) ? 1 : 0;
+            snprintf(msg, sizeof(msg), "%s=%d;", name, val);
+            WriteToNamedPipe(msg);
+        }
+    }
+}

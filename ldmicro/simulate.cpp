@@ -234,6 +234,16 @@ bool GetSingleBit(char *name)
     return SingleBitOn(name);
 }
 
+void SetSimulationBit(const char *name, bool state)
+{
+    SetSingleBit(name, state);
+}
+
+bool GetSimulationBit(const char *name)
+{
+    return SingleBitOn(name);
+}
+
 //-----------------------------------------------------------------------------
 long convert_to_int24_t(long v)
 {
@@ -2265,6 +2275,8 @@ void SimulateOneCycle(bool forceRefresh)
     SimulateRedrawAfterNextCycle = false;
     if(NeedRedraw)
         SimulateRedrawAfterNextCycle = true;
+
+    SyncNamedPipes();
 
     Simulating = false;
 }

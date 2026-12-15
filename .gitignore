@@ -363,3 +363,11 @@ ASALocalRun/
 
 /ldmicro/temp.pl
 /ldmicro/lang-sort-de
+
+# MCP server (Python)
+mcp-server/.venv/
+mcp-server/dist/
+mcp-server/build/
+mcp-server/*.egg-info/
+mcp-server/src/*.egg-info/
+.pytest_cache/
