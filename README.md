@@ -60,6 +60,8 @@ cd build
 cmake -G "Visual Studio 17 2022" -A Win32 ..
 cmake --build . --config Release
 ```
+*(If Perl is installed via Git for Windows or Strawberry Perl and CMake does not auto-detect it, pass `-DPERL_EXECUTABLE="C:/Strawberry/perl/bin/perl.exe"`.)*
+
 The compiled binary will be output to `ldmicro/build/bin/Release/ldmicro.exe`.
 
 ### Legacy `nmake` / `make.bat` Build
@@ -89,7 +91,29 @@ ldmicro-mcp
 # or: python -m ldmicro_mcp.server
 ```
 
-See [MCP.md](MCP.md) for all tools, resources, and T3 Code / Claude / Cursor configuration examples, and [AGENTS.md](AGENTS.md) for AI agent rules and stand quirks.
+### Connect an MCP Client (Windows Example)
+Add to your MCP client config (T3 Code, Claude Desktop, Cursor, etc.):
+```json
+{
+  "mcpServers": {
+    "ldmicro": {
+      "command": "C:/PATH/TO/LDmicro-VirtualLabs-MCP/mcp-server/.venv/Scripts/python.exe",
+      "args": ["-m", "ldmicro_mcp.server"],
+      "env": {
+        "LDMICRO_EXE_PATH": "C:/PATH/TO/LDmicro-VirtualLabs-MCP/ldmicro/build/bin/Release/ldmicro.exe"
+      }
+    }
+  }
+}
+```
+
+### End-to-End Startup Order (with `Conveyor-Simulator-MCP`)
+1. Launch `Conveyor_Simulator.exe` first (starts the loopback bridge on `http://127.0.0.1:18741/`).
+2. Via `conveyor-simulator` MCP: call `select_stand(...)` and `set_connection(action="connect", protocol="NamedPipes")` (creates `\\.\pipe\myNamedPipe3` and `\\.\pipe\myNamedPipe4`).
+3. Via `ldmicro` MCP: author/validate your `.ld` file (`generate_ld` / `validate_ld_program`), launch `ldmicro_launch(ld_file=...)`, and call `ldmicro_simulation_control(action="start")`.
+4. Before closing `Conveyor_Simulator.exe`, always stop simulation in LDmicro (`ldmicro_simulation_control(action="stop")` or `"toggle_mode"`).
+
+See [MCP.md](MCP.md) for all tools, resources, and client configuration details, and [AGENTS.md](AGENTS.md) for AI agent rules and stand quirks.
 
 ---
 
