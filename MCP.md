@@ -157,7 +157,7 @@ All JSON tools return `structuredContent` alongside serialized JSON text. Tool s
   - `ld_file` (`string`, required)
   - `output_file` (`string`, required): e.g., `out.hex`, `out.c`, `out.cpp`, `out.pas`, `out.int`, `out.xint`.
   - `exe_path` (`string | null`)
-  - `mode` (`string`, default `"batch"`): `"batch"` runs `ldmicro.exe /c <ld_file> <output_file>`; `"gui"` posts `compiler_command` via `WM_COMMAND`.
+  - `mode` (`string`, default `"batch"`): `"batch"` runs `ldmicro.exe /c <ld_file> <output_file>` (paths must not contain spaces; target selection requires `LDmicro0.2` `COMPILER=...`, otherwise defaults to Intel HEX); `"gui"` posts `compiler_command` via `WM_COMMAND` (note: commands like `MNU_COMPILE_AS` open a modal Save dialog).
   - `compiler_command` (`string`, default `"MNU_COMPILE"`)
   - `hwnd` (`int | null`)
 - **Returns:** `{ mode, exe_path, ld_file, output_file, returncode, success, output_exists, stdout, stderr }` (or GUI `posted` payload).
@@ -169,7 +169,7 @@ All JSON tools return `structuredContent` alongside serialized JSON text. Tool s
   - `output_txt` (`string | null`)
   - `exe_path` (`string | null`)
   - `prefer_native_cli` (`bool`, default `true`): Uses `ldmicro.exe /t` on Windows, or Python summary fallback otherwise.
-- **Returns:** `{ method, returncode, output_file, text }`.
+- **Returns:** `{ method, returncode, output_file, text }` (plus `stdout`, `stderr` when `method == "ldmicro_cli"`). Note: `ldmicro.exe /t` paths must not contain spaces.
 
 ### 4.11 `ldmicro_screenshot` *(Windows)*
 - **Annotations:** `readOnlyHint=true`, `destructiveHint=false`, `idempotentHint=true`

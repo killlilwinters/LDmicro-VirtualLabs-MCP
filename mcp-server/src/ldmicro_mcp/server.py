@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import Image, MCPServer
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import TextContent, ToolAnnotations
 
 from .ld_format import (
@@ -98,7 +99,7 @@ def create_server(controller: WindowsLDmicroController | None = None) -> MCPServ
     def resource_stand_by_id(stand_id: str) -> str:
         key = stand_id.lower().strip()
         if key not in VIRTUAL_LABS_STANDS:
-            raise ValueError(
+            raise ResourceError(
                 f"Unknown stand_id '{stand_id}'. Valid values: {', '.join(sorted(VIRTUAL_LABS_STANDS))}."
             )
         return json.dumps(VIRTUAL_LABS_STANDS[key], indent=2, ensure_ascii=False)
@@ -131,8 +132,11 @@ def create_server(controller: WindowsLDmicroController | None = None) -> MCPServ
     def parse_ld(file_path: str | None = None, content: str | None = None) -> dict[str, Any]:
         """Parse an LDmicro .ld file (by path or raw text) into MCU settings, I/O list, symbols, and rungs."""
         if not file_path and content is None:
-            raise ValueError("Provide either 'file_path' or 'content'.")
-        prog = parse_ld_file(file_path) if file_path else parse_ld_text(content or "")
+            raise ToolError("Provide either 'file_path' or 'content'.")
+        try:
+            prog = parse_ld_file(file_path) if file_path else parse_ld_text(content or "")
+        except (ValueError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
         result = prog.to_dict()
         if file_path:
             result["file_path"] = str(Path(file_path))
@@ -152,23 +156,26 @@ def create_server(controller: WindowsLDmicroController | None = None) -> MCPServ
         stand: str | None = None,
     ) -> dict[str, Any]:
         """Generate a valid LDmicro .ld ladder file from structured rungs, auto-populating IO LIST and validating."""
-        ld_text = generate_ld_text(
-            rungs,
-            micro=micro,
-            crystal_hz=crystal_hz,
-            cycle_us=cycle_us,
-            baud_rate=baud_rate,
-            version=version,
-            io_pins=io_pins,
-            apply_plc206d_pins=apply_plc206d_pins,
-        )
-        parsed = parse_ld_text(ld_text)
-        validation = validate_ld(parsed, stand=stand, check_plc206d_pins=apply_plc206d_pins)
+        try:
+            ld_text = generate_ld_text(
+                rungs,
+                micro=micro,
+                crystal_hz=crystal_hz,
+                cycle_us=cycle_us,
+                baud_rate=baud_rate,
+                version=version,
+                io_pins=io_pins,
+                apply_plc206d_pins=apply_plc206d_pins,
+            )
+            parsed = parse_ld_text(ld_text)
+            validation = validate_ld(parsed, stand=stand, check_plc206d_pins=apply_plc206d_pins)
 
-        written_path: str | None = None
-        if output_path:
-            written = write_ld_file(output_path, ld_text)
-            written_path = str(written)
+            written_path: str | None = None
+            if output_path:
+                written = write_ld_file(output_path, ld_text)
+                written_path = str(written)
+        except (ValueError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
 
         return {
             "written_path": written_path,
@@ -185,9 +192,12 @@ def create_server(controller: WindowsLDmicroController | None = None) -> MCPServ
     ) -> dict[str, Any]:
         """Validate an .ld file or raw .ld content for syntax, naming rules, and optional Virtual Labs stand compatibility."""
         if not file_path and content is None:
-            raise ValueError("Provide either 'file_path' or 'content'.")
-        prog = parse_ld_file(file_path) if file_path else parse_ld_text(content or "")
-        return validate_ld(prog, stand=stand, check_plc206d_pins=check_plc206d_pins)
+            raise ToolError("Provide either 'file_path' or 'content'.")
+        try:
+            prog = parse_ld_file(file_path) if file_path else parse_ld_text(content or "")
+            return validate_ld(prog, stand=stand, check_plc206d_pins=check_plc206d_pins)
+        except (ValueError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
 
     @mcp.tool(annotations=READ_ONLY_IDEMPOTENT, structured_output=True)
     def list_stands(stand_id: str | None = None) -> dict[str, Any]:
@@ -195,7 +205,7 @@ def create_server(controller: WindowsLDmicroController | None = None) -> MCPServ
         if stand_id is not None:
             key = stand_id.lower().strip()
             if key not in VIRTUAL_LABS_STANDS:
-                raise ValueError(
+                raise ToolError(
                     f"Unknown stand_id '{stand_id}'. Valid values: {', '.join(sorted(VIRTUAL_LABS_STANDS))}."
                 )
             return {
@@ -227,12 +237,18 @@ def create_server(controller: WindowsLDmicroController | None = None) -> MCPServ
         wait_s: float = 0.8,
     ) -> dict[str, Any]:
         """Launch ldmicro.exe on Windows, optionally opening a specific .ld file."""
-        return ctrl.launch(exe_path=exe_path, ld_file=ld_file, wait_s=wait_s)
+        try:
+            return ctrl.launch(exe_path=exe_path, ld_file=ld_file, wait_s=wait_s)
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
 
     @mcp.tool(annotations=READ_ONLY_IDEMPOTENT, structured_output=True)
     def ldmicro_status(hwnd: int | None = None) -> dict[str, Any]:
         """Inspect running ldmicro.exe Windows GUI instance(s), mode (editor / simulation), and loaded file."""
-        return ctrl.get_status(hwnd=hwnd)
+        try:
+            return ctrl.get_status(hwnd=hwnd)
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
 
     @mcp.tool(annotations=MUTATING_ACTION, structured_output=True)
     def ldmicro_simulation_control(
@@ -240,7 +256,10 @@ def create_server(controller: WindowsLDmicroController | None = None) -> MCPServ
         hwnd: int | None = None,
     ) -> dict[str, Any]:
         """Control LDmicro simulation via Win32 WM_COMMAND: action in {'toggle_mode', 'start', 'stop', 'single_cycle'}."""
-        return ctrl.simulation_control(action=action, hwnd=hwnd)
+        try:
+            return ctrl.simulation_control(action=action, hwnd=hwnd)
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
 
     @mcp.tool(annotations=MUTATING_IDEMPOTENT, structured_output=True)
     def ldmicro_compile(
@@ -252,14 +271,17 @@ def create_server(controller: WindowsLDmicroController | None = None) -> MCPServ
         hwnd: int | None = None,
     ) -> dict[str, Any]:
         """Compile an .ld file via headless 'ldmicro.exe /c src.ld dest.ext' (mode='batch') or GUI WM_COMMAND (mode='gui')."""
-        return ctrl.compile_ld(
-            ld_file=ld_file,
-            output_file=output_file,
-            exe_path=exe_path,
-            mode=mode,
-            compiler_command=compiler_command,
-            hwnd=hwnd,
-        )
+        try:
+            return ctrl.compile_ld(
+                ld_file=ld_file,
+                output_file=output_file,
+                exe_path=exe_path,
+                mode=mode,
+                compiler_command=compiler_command,
+                hwnd=hwnd,
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
 
     @mcp.tool(annotations=MUTATING_IDEMPOTENT, structured_output=True)
     def ldmicro_export_text(
@@ -269,12 +291,15 @@ def create_server(controller: WindowsLDmicroController | None = None) -> MCPServ
         prefer_native_cli: bool = True,
     ) -> dict[str, Any]:
         """Export an ASCII ladder diagram via 'ldmicro.exe /t' on Windows (or Python summary fallback)."""
-        return ctrl.export_text(
-            ld_file=ld_file,
-            output_txt=output_txt,
-            exe_path=exe_path,
-            prefer_native_cli=prefer_native_cli,
-        )
+        try:
+            return ctrl.export_text(
+                ld_file=ld_file,
+                output_txt=output_txt,
+                exe_path=exe_path,
+                prefer_native_cli=prefer_native_cli,
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
 
     @mcp.tool(annotations=READ_ONLY_IDEMPOTENT, structured_output=False)
     def ldmicro_screenshot(
@@ -282,7 +307,10 @@ def create_server(controller: WindowsLDmicroController | None = None) -> MCPServ
         output_path: str | None = None,
     ) -> list[Any]:
         """Capture a PNG screenshot of the running ldmicro.exe window via Win32 PrintWindow/BitBlt."""
-        res = ctrl.capture_screenshot(hwnd=hwnd, output_path=output_path)
+        try:
+            res = ctrl.capture_screenshot(hwnd=hwnd, output_path=output_path)
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
         meta = {
             "hwnd": res["hwnd"],
             "title": res["title"],

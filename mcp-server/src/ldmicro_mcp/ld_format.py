@@ -81,14 +81,17 @@ class LdProgram:
         }
 
 
+_UNESCAPE_MAP = {
+    "x20": " ",
+    "r": "\r",
+    "n": "\n",
+    "t": "\t",
+    "\\": "\\",
+}
+
+
 def _unescape_ld_text(text: str) -> str:
-    return (
-        text.replace("\\x20", " ")
-        .replace("\\r", "\r")
-        .replace("\\n", "\n")
-        .replace("\\t", "\t")
-        .replace("\\\\", "\\")
-    )
+    return re.sub(r"\\(x20|[rnt\\])", lambda m: _UNESCAPE_MAP[m.group(1)], text)
 
 
 def _escape_ld_text(text: str) -> str:
@@ -103,7 +106,7 @@ def _escape_ld_text(text: str) -> str:
     )
 
 
-def _parse_leaf(line: str) -> dict[str, Any]:
+def _parse_leaf(line: str, parse_errors: list[str] | None = None) -> dict[str, Any]:
     parts = line.split()
     if not parts:
         return {"op": "EMPTY", "raw": line}
@@ -113,7 +116,11 @@ def _parse_leaf(line: str) -> dict[str, Any]:
         comment_body = line[len("COMMENT"):].lstrip(" ")
         return {"op": "COMMENT", "text": _unescape_ld_text(comment_body), "raw": line}
 
-    if op == "CONTACTS" and len(parts) >= 3:
+    if op == "CONTACTS":
+        if len(parts) < 3:
+            if parse_errors is not None:
+                parse_errors.append(f"Malformed CONTACTS instruction (expected >= 3 tokens): {line}")
+            return {"op": op, "args": parts[1:], "raw": line}
         return {
             "op": "CONTACTS",
             "name": parts[1],
@@ -121,7 +128,11 @@ def _parse_leaf(line: str) -> dict[str, Any]:
             "set1": (parts[3] != "0") if len(parts) >= 4 else False,
         }
 
-    if op == "COIL" and len(parts) >= 5:
+    if op == "COIL":
+        if len(parts) < 5:
+            if parse_errors is not None:
+                parse_errors.append(f"Malformed COIL instruction (expected >= 5 tokens): {line}")
+            return {"op": op, "args": parts[1:], "raw": line}
         return {
             "op": "COIL",
             "name": parts[1],
@@ -131,7 +142,11 @@ def _parse_leaf(line: str) -> dict[str, Any]:
             "ttrigger": (parts[5] != "0") if len(parts) >= 6 else False,
         }
 
-    if op in TIMER_OPS and len(parts) >= 3:
+    if op in TIMER_OPS:
+        if len(parts) < 3:
+            if parse_errors is not None:
+                parse_errors.append(f"Malformed {op} instruction (expected >= 3 tokens): {line}")
+            return {"op": op, "args": parts[1:], "raw": line}
         return {
             "op": op,
             "name": parts[1],
@@ -139,35 +154,63 @@ def _parse_leaf(line: str) -> dict[str, Any]:
             "adjust": int(parts[3]) if len(parts) >= 4 and parts[3].lstrip("-").isdigit() else 0,
         }
 
-    if op in COUNTER_OPS and len(parts) >= 4:
+    if op in COUNTER_OPS:
+        if len(parts) < 3:
+            if parse_errors is not None:
+                parse_errors.append(f"Malformed {op} instruction (expected >= 3 tokens): {line}")
+            return {"op": op, "args": parts[1:], "raw": line}
         return {
             "op": op,
             "name": parts[1],
             "max": parts[2],
-            "init": parts[3],
+            "init": parts[3] if len(parts) >= 4 else "0",
             "input_kind": parts[4] if len(parts) >= 5 else "A",
         }
 
-    if op == "RES" and len(parts) >= 2:
+    if op == "RES":
+        if len(parts) < 2:
+            if parse_errors is not None:
+                parse_errors.append(f"Malformed RES instruction (expected >= 2 tokens): {line}")
+            return {"op": op, "args": parts[1:], "raw": line}
         return {"op": "RES", "name": parts[1]}
 
-    if op in CMP_OPS and len(parts) >= 3:
+    if op in CMP_OPS:
+        if len(parts) < 3:
+            if parse_errors is not None:
+                parse_errors.append(f"Malformed {op} instruction (expected >= 3 tokens): {line}")
+            return {"op": op, "args": parts[1:], "raw": line}
         return {"op": op, "op1": parts[1], "op2": parts[2]}
 
-    if op in MATH_OPS and len(parts) >= 4:
+    if op in MATH_OPS:
+        if len(parts) < 4:
+            if parse_errors is not None:
+                parse_errors.append(f"Malformed {op} instruction (expected >= 4 tokens): {line}")
+            return {"op": op, "args": parts[1:], "raw": line}
         return {"op": op, "dest": parts[1], "op1": parts[2], "op2": parts[3]}
 
-    if op in MOVE_OPS and len(parts) >= 3:
+    if op in MOVE_OPS:
+        if len(parts) < 3:
+            if parse_errors is not None:
+                parse_errors.append(f"Malformed {op} instruction (expected >= 3 tokens): {line}")
+            return {"op": op, "args": parts[1:], "raw": line}
         return {"op": op, "dest": parts[1], "src": parts[2]}
 
-    if op == "READ_ADC" and len(parts) >= 2:
+    if op == "READ_ADC":
+        if len(parts) < 2:
+            if parse_errors is not None:
+                parse_errors.append(f"Malformed READ_ADC instruction (expected >= 2 tokens): {line}")
+            return {"op": op, "args": parts[1:], "raw": line}
         return {
             "op": "READ_ADC",
             "name": parts[1],
             "refs": int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 0,
         }
 
-    if op == "SET_PWM" and len(parts) >= 5:
+    if op == "SET_PWM":
+        if len(parts) < 5:
+            if parse_errors is not None:
+                parse_errors.append(f"Malformed SET_PWM instruction (expected >= 5 tokens): {line}")
+            return {"op": op, "args": parts[1:], "raw": line}
         return {
             "op": "SET_PWM",
             "duty_cycle": parts[1],
@@ -302,7 +345,7 @@ def parse_ld_text(text: str) -> LdProgram:
             if not stack:
                 prog.parse_errors.append(f"Instruction outside RUNG: {line}")
                 continue
-            stack[-1]["elements"].append(_parse_leaf(line))
+            stack[-1]["elements"].append(_parse_leaf(line, prog.parse_errors))
 
     if stack:
         prog.parse_errors.append(f"Unclosed block(s) at EOF ({len(stack)} missing END)")
@@ -584,8 +627,8 @@ def validate_ld(
     warnings: list[str] = []
     symbols = extract_symbols(prog)
 
-    if prog.cycle_us <= 0:
-        errors.append(f"Invalid CYCLE time ({prog.cycle_us} us); must be > 0.")
+    if prog.cycle_us < 0:
+        errors.append(f"Invalid CYCLE time ({prog.cycle_us} us); must be >= 0.")
     if prog.crystal_hz <= 0:
         errors.append(f"Invalid CRYSTAL frequency ({prog.crystal_hz} Hz); must be > 0.")
     if not prog.rungs:

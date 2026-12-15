@@ -760,6 +760,7 @@ void SimulationToggleContact(char *name);
 bool GetSingleBit(char *name);
 void SetSimulationBit(const char *name, bool state);
 bool GetSimulationBit(const char *name);
+void ApplyNamedPipeInputs();
 void SyncNamedPipes();
 void CloseNamedPipes();
 void SetAdcShadow(char *name, int32_t val);

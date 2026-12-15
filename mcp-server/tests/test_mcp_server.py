@@ -210,3 +210,21 @@ def test_stdio_jsonrpc_handshake():
     assert server_name == "ldmicro-virtuallabs"
     assert {"parse_ld", "generate_ld", "validate_ld_program", "ldmicro_simulation_control"} <= tool_names
     assert {"ldmicro://stands", "ldmicro://plc206d/pinout", "ldmicro://format/ld"} <= resource_uris
+
+
+def test_stdio_tool_error_preserves_message():
+    async def run_client() -> tuple[bool, str]:
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "ldmicro_mcp.server"],
+        )
+        async with stdio_client(params) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                res = await session.call_tool("parse_ld", {})
+                msg = res.content[0].text if res.content else ""
+                return bool(res.is_error), msg
+
+    is_error, msg = asyncio.run(run_client())
+    assert is_error is True
+    assert "Provide either 'file_path' or 'content'" in msg

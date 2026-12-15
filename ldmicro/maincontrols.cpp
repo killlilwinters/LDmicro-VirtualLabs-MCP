@@ -1128,6 +1128,7 @@ void ToggleSimulationMode(bool doSimulateOneRung)
     } else {
         RealTimeSimulationRunning = false;
         KillTimer(MainWindow, TIMER_SIMULATE);
+        CloseNamedPipes();
 
         EnableMenuItem(SimulateMenu, MNU_START_SIMULATION, MF_GRAYED);
         EnableMenuItem(SimulateMenu, MNU_STOP_SIMULATION, MF_GRAYED);

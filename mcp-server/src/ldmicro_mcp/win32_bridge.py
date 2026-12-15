@@ -113,44 +113,103 @@ class NativeWin32Backend:
         )
         return int(completed.returncode), completed.stdout, completed.stderr
 
+    def _setup_win32_types(self) -> tuple[Any, Any]:
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
+
+        if not getattr(self, "_win32_types_configured", False):
+            user32.IsWindowVisible.argtypes = [wintypes.HWND]
+            user32.IsWindowVisible.restype = wintypes.BOOL
+            user32.IsIconic.argtypes = [wintypes.HWND]
+            user32.IsIconic.restype = wintypes.BOOL
+            user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+            user32.GetWindowTextLengthW.restype = ctypes.c_int
+            user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            user32.GetWindowTextW.restype = ctypes.c_int
+            user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+            user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+            user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            user32.PostMessageW.restype = wintypes.BOOL
+            user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.c_void_p]
+            user32.GetWindowRect.restype = wintypes.BOOL
+            user32.GetWindowDC.argtypes = [wintypes.HWND]
+            user32.GetWindowDC.restype = wintypes.HDC
+            user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+            user32.ReleaseDC.restype = ctypes.c_int
+            user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+            user32.PrintWindow.restype = wintypes.BOOL
+
+            gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+            gdi32.CreateCompatibleDC.restype = wintypes.HDC
+            gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+            gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+            gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+            gdi32.SelectObject.restype = wintypes.HGDIOBJ
+            gdi32.BitBlt.argtypes = [
+                wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+            ]
+            gdi32.BitBlt.restype = wintypes.BOOL
+            gdi32.GetDIBits.argtypes = [
+                wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+                ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
+            ]
+            gdi32.GetDIBits.restype = ctypes.c_int
+            gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+            gdi32.DeleteObject.restype = wintypes.BOOL
+            gdi32.DeleteDC.argtypes = [wintypes.HDC]
+            gdi32.DeleteDC.restype = wintypes.BOOL
+
+            self._win32_types_configured = True
+
+        return user32, gdi32
+
     def find_ldmicro_windows(self) -> list[WindowInfo]:
         if not self.is_windows():
             return []
-        user32 = ctypes.windll.user32
+        from ctypes import wintypes
+
+        user32, _ = self._setup_win32_types()
         windows: list[WindowInfo] = []
 
-        enum_proc_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
-        def callback(hwnd: int, _lparam: int) -> bool:
+        def callback(hwnd: int, _lparam: int) -> int:
             if not user32.IsWindowVisible(hwnd):
-                return True
+                return 1
             length = user32.GetWindowTextLengthW(hwnd)
             if length <= 0:
-                return True
+                return 1
             buf = ctypes.create_unicode_buffer(length + 1)
             user32.GetWindowTextW(hwnd, buf, length + 1)
             title = buf.value
             if "LDmicro - " in title or title == "LDmicro":
-                pid = ctypes.c_ulong(0)
+                pid = wintypes.DWORD(0)
                 user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
                 windows.append(WindowInfo(hwnd=int(hwnd), title=title, pid=int(pid.value)))
-            return True
+            return 1
 
+        user32.EnumWindows.argtypes = [enum_proc_type, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
         user32.EnumWindows(enum_proc_type(callback), 0)
         return windows
 
     def post_wm_command(self, hwnd: int, command_id: int) -> bool:
         if not self.is_windows():
             raise RuntimeError("Win32 PostMessageW is only supported on Windows.")
-        user32 = ctypes.windll.user32
-        res = user32.PostMessageW(ctypes.c_void_p(hwnd), WM_COMMAND, ctypes.c_size_t(command_id), 0)
+        user32, _ = self._setup_win32_types()
+        res = user32.PostMessageW(hwnd, WM_COMMAND, command_id, 0)
         return bool(res)
 
     def capture_window_png(self, hwnd: int) -> tuple[bytes, int, int]:
         if not self.is_windows():
             raise RuntimeError("Win32 window capture is only supported on Windows.")
-        user32 = ctypes.windll.user32
-        gdi32 = ctypes.windll.gdi32
+        user32, gdi32 = self._setup_win32_types()
+
+        if user32.IsIconic(hwnd):
+            raise RuntimeError(f"LDmicro window (hwnd={hwnd}) is minimized; restore it before capturing a screenshot.")
 
         class RECT(ctypes.Structure):
             _fields_ = [
@@ -176,18 +235,28 @@ class NativeWin32Backend:
             ]
 
         rect = RECT()
-        if not user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect)):
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
             raise RuntimeError(f"GetWindowRect failed for hwnd={hwnd}")
         width = max(1, rect.right - rect.left)
         height = max(1, rect.bottom - rect.top)
 
-        hwnd_dc = user32.GetWindowDC(ctypes.c_void_p(hwnd))
-        mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
-        hbmp = gdi32.CreateCompatibleBitmap(hwnd_dc, width, height)
-        old_obj = gdi32.SelectObject(mem_dc, hbmp)
+        hwnd_dc = user32.GetWindowDC(hwnd)
+        if not hwnd_dc:
+            raise RuntimeError(f"GetWindowDC failed for hwnd={hwnd}")
+        mem_dc = 0
+        hbmp = 0
+        old_obj = 0
 
         try:
-            ok = user32.PrintWindow(ctypes.c_void_p(hwnd), mem_dc, PW_RENDERFULLCONTENT)
+            mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
+            if not mem_dc:
+                raise RuntimeError("CreateCompatibleDC failed while capturing LDmicro window.")
+            hbmp = gdi32.CreateCompatibleBitmap(hwnd_dc, width, height)
+            if not hbmp:
+                raise RuntimeError("CreateCompatibleBitmap failed while capturing LDmicro window.")
+            old_obj = gdi32.SelectObject(mem_dc, hbmp)
+
+            ok = user32.PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT)
             if not ok:
                 gdi32.BitBlt(mem_dc, 0, 0, width, height, hwnd_dc, 0, 0, SRCCOPY)
 
@@ -206,10 +275,13 @@ class NativeWin32Backend:
             png_bytes = encode_bgra_to_png(width, height, buf.raw)
             return png_bytes, width, height
         finally:
-            gdi32.SelectObject(mem_dc, old_obj)
-            gdi32.DeleteObject(hbmp)
-            gdi32.DeleteDC(mem_dc)
-            user32.ReleaseDC(ctypes.c_void_p(hwnd), hwnd_dc)
+            if mem_dc and old_obj:
+                gdi32.SelectObject(mem_dc, old_obj)
+            if hbmp:
+                gdi32.DeleteObject(hbmp)
+            if mem_dc:
+                gdi32.DeleteDC(mem_dc)
+            user32.ReleaseDC(hwnd, hwnd_dc)
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
@@ -362,6 +434,11 @@ class WindowsLDmicroController:
             }
 
         resolved = self.resolve_exe_path(exe_path)
+        if any(c.isspace() for c in ld_file) or any(c.isspace() for c in output_file):
+            raise ValueError(
+                "LDmicro 5.4.1.1 '/c' CLI parser splits arguments on whitespace without quote handling. "
+                "Use paths without spaces for ld_file and output_file."
+            )
         rc, stdout, stderr = self.backend.run_cli(resolved, ["/c", ld_file, output_file])
         out_path = Path(output_file)
         return {
@@ -386,6 +463,11 @@ class WindowsLDmicroController:
     ) -> dict[str, Any]:
         target_txt = output_txt or str(Path(ld_file).with_suffix(".txt"))
         if prefer_native_cli and self.backend.is_windows():
+            if any(c.isspace() for c in ld_file) or any(c.isspace() for c in target_txt):
+                raise ValueError(
+                    "LDmicro 5.4.1.1 '/t' CLI parser splits arguments on whitespace without quote handling. "
+                    "Use paths without spaces for ld_file and output_txt (or set prefer_native_cli=False)."
+                )
             resolved = self.resolve_exe_path(exe_path)
             rc, stdout, stderr = self.backend.run_cli(resolved, ["/t", ld_file, target_txt])
             text = Path(target_txt).read_text(encoding="utf-8", errors="replace") if Path(target_txt).exists() else ""

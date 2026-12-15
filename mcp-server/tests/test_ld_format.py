@@ -145,3 +145,27 @@ def test_validate_detects_duplicate_plc206d_pins():
     res = validate_ld(parse_ld_text(text), check_plc206d_pins=True)
     assert res["valid"] is False
     assert any("Duplicate PLC206-D pin 28" in e for e in res["errors"])
+
+
+def test_comment_backslash_escape_roundtrip():
+    text = generate_ld_text(
+        [[{"op": "COMMENT", "text": r"Path C:\new\tab\test"}]],
+    )
+    parsed = parse_ld_text(text)
+    comment = parsed.rungs[0]["elements"][0]
+    assert comment["op"] == "COMMENT"
+    assert comment["text"] == r"Path C:\new\tab\test"
+
+
+def test_malformed_known_opcode_records_parse_error():
+    bad_ld = "LDmicro0.1\nCYCLE=10000\nCRYSTAL=16000000\nPROGRAM\nRUNG\n  COIL Yled_r 0\nEND\n"
+    parsed = parse_ld_text(bad_ld)
+    assert any("Malformed COIL" in e for e in parsed.parse_errors)
+    res = validate_ld(parsed)
+    assert res["valid"] is False
+
+
+def test_cycle_zero_is_valid():
+    ld = "LDmicro0.1\nCYCLE=0\nCRYSTAL=16000000\nPROGRAM\nRUNG\n  CONTACTS Xkey_g 0 0\n  COIL Yled_r 0 0 0 0\nEND\n"
+    res = validate_ld(parse_ld_text(ld))
+    assert res["valid"] is True

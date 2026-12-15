@@ -504,6 +504,8 @@ void SetAdcShadow(char *name, int32_t val)
             return;
         }
     }
+    if(i >= MAX_IO)
+        return;
     strcpy(AdcShadows[i].name, name);
     AdcShadows[i].val = val;
     AdcShadowsCount++;
@@ -2230,6 +2232,8 @@ void SimulateOneCycle(bool forceRefresh)
     Simulating = true;
 
     NeedRedraw = 0;
+
+    ApplyNamedPipeInputs();
 
     if(SimulateUartTxCountdown > 0) {
         SimulateUartTxCountdown--;

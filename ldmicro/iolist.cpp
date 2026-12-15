@@ -1886,13 +1886,63 @@ const char *PIPE_IN_NAME = "\\\\.\\pipe\\myNamedPipe4";
 const size_t PIPE_BUFFER_SIZE = 300;
 const DWORD  PIPE_WATCHDOG_RESET_BYTES = 1500;
 
-HANDLE        g_hPipeOut = INVALID_HANDLE_VALUE;
-HANDLE        g_hPipeIn = INVALID_HANDLE_VALUE;
-HANDLE        g_hPipeThread = nullptr;
-HANDLE        g_hStopEvent = nullptr;
-volatile LONG g_pipeConnected = 0;
-volatile LONG g_pipeBytesSent = 0;
-int           g_pipeSkipCounter = 10;
+struct PipeRxItem {
+    char    name[MAX_NAME_LEN];
+    int32_t value;
+    bool    isAnalog;
+};
+
+HANDLE           g_hPipeOut = INVALID_HANDLE_VALUE;
+HANDLE           g_hPipeIn = INVALID_HANDLE_VALUE;
+HANDLE           g_hPipeThread = nullptr;
+HANDLE           g_hStopEvent = nullptr;
+volatile LONG    g_pipeConnected = 0;
+volatile LONG    g_pipeBytesSent = 0;
+int              g_pipeSkipCounter = 10;
+CRITICAL_SECTION g_pipeRxLock;
+bool             g_pipeRxLockInit = false;
+PipeRxItem       g_pipeRxQueue[MAX_IO];
+int              g_pipeRxCount = 0;
+
+void InitPipeRxLock()
+{
+    if(!g_pipeRxLockInit) {
+        InitializeCriticalSection(&g_pipeRxLock);
+        g_pipeRxLockInit = true;
+    }
+}
+
+void EnqueuePipeInput(const char *name, int32_t value, bool isAnalog)
+{
+    if(!g_pipeRxLockInit || !name || !name[0])
+        return;
+
+    EnterCriticalSection(&g_pipeRxLock);
+    for(int i = 0; i < g_pipeRxCount; i++) {
+        if(g_pipeRxQueue[i].isAnalog == isAnalog && strcmp(g_pipeRxQueue[i].name, name) == 0) {
+            g_pipeRxQueue[i].value = value;
+            LeaveCriticalSection(&g_pipeRxLock);
+            return;
+        }
+    }
+    if(g_pipeRxCount < MAX_IO) {
+        strncpy(g_pipeRxQueue[g_pipeRxCount].name, name, MAX_NAME_LEN - 1);
+        g_pipeRxQueue[g_pipeRxCount].name[MAX_NAME_LEN - 1] = '\0';
+        g_pipeRxQueue[g_pipeRxCount].value = value;
+        g_pipeRxQueue[g_pipeRxCount].isAnalog = isAnalog;
+        g_pipeRxCount++;
+    }
+    LeaveCriticalSection(&g_pipeRxLock);
+}
+
+void ClearPipeRxQueue()
+{
+    if(!g_pipeRxLockInit)
+        return;
+    EnterCriticalSection(&g_pipeRxLock);
+    g_pipeRxCount = 0;
+    LeaveCriticalSection(&g_pipeRxLock);
+}
 
 void ResetPipeHandles()
 {
@@ -1902,7 +1952,7 @@ void ResetPipeHandles()
         SetEvent(g_hStopEvent);
     }
     if(g_hPipeThread) {
-        WaitForSingleObject(g_hPipeThread, 200);
+        WaitForSingleObject(g_hPipeThread, INFINITE);
         CloseHandle(g_hPipeThread);
         g_hPipeThread = nullptr;
     }
@@ -1943,11 +1993,9 @@ void ProcessPipeToken(const char *tok)
 
     const char *valStr = eq + 1;
     if(tok[0] == 'X') {
-        SetSimulationBit(name, strcmp(valStr, "0") != 0);
+        EnqueuePipeInput(name, (strcmp(valStr, "0") != 0) ? 1 : 0, false);
     } else {
-        int32_t val = atoi(valStr);
-        SetSimulationVariable(name, val);
-        SetAdcShadow(name, val);
+        EnqueuePipeInput(name, (int32_t)atoi(valStr), true);
     }
 }
 
@@ -1978,6 +2026,7 @@ DWORD WINAPI ReadFromPipeThread(LPVOID /*lpParam*/)
                     DWORD  w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
                     if(w == WAIT_OBJECT_0 + 1) {
                         CancelIo(hIn);
+                        GetOverlappedResult(hIn, &ov, &dwRead, TRUE);
                         break;
                     }
                 }
@@ -2020,10 +2069,12 @@ void WriteToNamedPipe(const char *str)
         return;
 
     if(InterlockedCompareExchange(&g_pipeConnected, 0, 0) == 0) {
+        ResetPipeHandles();
+        InitPipeRxLock();
         g_hPipeOut = CreateFileA(PIPE_OUT_NAME, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
         g_hPipeIn = CreateFileA(PIPE_IN_NAME, GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
         if(g_hPipeOut == nullptr || g_hPipeOut == INVALID_HANDLE_VALUE || g_hPipeIn == nullptr || g_hPipeIn == INVALID_HANDLE_VALUE) {
-            dbp("Could not open the pipe  - (error %d)\n", GetLastError());
+            dbp("Could not open the pipe  - (error %lu)\n", (unsigned long)GetLastError());
             ResetPipeHandles();
             return;
         }
@@ -2035,6 +2086,10 @@ void WriteToNamedPipe(const char *str)
         InterlockedExchange(&g_pipeBytesSent, 0);
         InterlockedExchange(&g_pipeConnected, 1);
         g_hPipeThread = CreateThread(nullptr, 0, ReadFromPipeThread, nullptr, 0, nullptr);
+        if(!g_hPipeThread) {
+            ResetPipeHandles();
+            return;
+        }
     }
 
     DWORD len = (DWORD)strlen(str);
@@ -2060,18 +2115,36 @@ void WriteToNamedPipe(const char *str)
 }
 } // namespace
 
+void ApplyNamedPipeInputs()
+{
+    if(!g_pipeRxLockInit)
+        return;
+
+    PipeRxItem local[MAX_IO];
+    int        count = 0;
+
+    EnterCriticalSection(&g_pipeRxLock);
+    count = g_pipeRxCount;
+    if(count > 0) {
+        memcpy(local, g_pipeRxQueue, (size_t)count * sizeof(PipeRxItem));
+        g_pipeRxCount = 0;
+    }
+    LeaveCriticalSection(&g_pipeRxLock);
+
+    for(int i = 0; i < count; i++) {
+        if(local[i].isAnalog) {
+            SetSimulationVariable(local[i].name, local[i].value);
+            SetAdcShadow(local[i].name, local[i].value);
+        } else {
+            SetSimulationBit(local[i].name, local[i].value != 0);
+        }
+    }
+}
+
 void CloseNamedPipes()
 {
-    InterlockedExchange(&g_pipeConnected, 0);
-    if(g_hStopEvent) {
-        SetEvent(g_hStopEvent);
-    }
-    if(g_hPipeThread) {
-        WaitForSingleObject(g_hPipeThread, 500);
-        CloseHandle(g_hPipeThread);
-        g_hPipeThread = nullptr;
-    }
     ResetPipeHandles();
+    ClearPipeRxQueue();
     if(g_hStopEvent) {
         CloseHandle(g_hStopEvent);
         g_hStopEvent = nullptr;
@@ -2086,13 +2159,37 @@ void SyncNamedPipes()
     }
     g_pipeSkipCounter = 10;
 
+    char   frame[PIPE_BUFFER_SIZE];
+    size_t offset = 0;
+    frame[0] = '\0';
+
     char msg[MAX_NAME_LEN + 16];
     for(int i = 0; i < Prog.io.count; i++) {
         const char *name = Prog.io.assignment[i].name;
         if(name[0] == 'X' || name[0] == 'Y') {
             int val = GetSimulationBit(name) ? 1 : 0;
-            snprintf(msg, sizeof(msg), "%s=%d;", name, val);
-            WriteToNamedPipe(msg);
+            int n = snprintf(msg, sizeof(msg), "%s=%d;", name, val);
+            if(n <= 0)
+                continue;
+            size_t msgLen = (size_t)n;
+            if(msgLen >= sizeof(msg))
+                msgLen = sizeof(msg) - 1;
+            if(offset > 0 && offset + msgLen >= sizeof(frame)) {
+                WriteToNamedPipe(frame);
+                offset = 0;
+                frame[0] = '\0';
+            }
+            if(offset + msgLen < sizeof(frame)) {
+                memcpy(frame + offset, msg, msgLen);
+                offset += msgLen;
+                frame[offset] = '\0';
+            } else {
+                WriteToNamedPipe(msg);
+            }
         }
+    }
+
+    if(offset > 0) {
+        WriteToNamedPipe(frame);
     }
 }
